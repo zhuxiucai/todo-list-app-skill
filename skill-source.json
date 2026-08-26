@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "todo-list-app",
+  "canonicalRepository": "https://github.com/zhuxiucai/todo-list-app-skill",
+  "canonicalSkill": "https://raw.githubusercontent.com/zhuxiucai/todo-list-app-skill/main/SKILL.md",
+  "branch": "main",
+  "skillPath": "SKILL.md",
+  "updatePolicy": "check-remote-before-use",
+  "localPolicy": "disposable-cache-no-independent-edits"
+}

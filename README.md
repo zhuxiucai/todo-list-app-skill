@@ -6,6 +6,17 @@ A cross-agent `SKILL.md` package for safely operating the **Todo清单** macOS a
 
 > Independent community project. Not affiliated with or endorsed by Todo清单 or Eve Studio. The app's internal sync interface is unofficial and may change after upgrades.
 
+## Canonical source and updates
+
+The only editable source of truth is:
+
+- Repository: https://github.com/zhuxiucai/todo-list-app-skill
+- Skill entry: https://raw.githubusercontent.com/zhuxiucai/todo-list-app-skill/main/SKILL.md
+
+Every Agent must retain the repository URL when referencing this Skill. Local installations are disposable runtime caches, not independent copies.
+
+Before using a cached copy, compare its source revision with the current `main` branch. If the remote branch changed, refresh the cache before continuing. A modification is complete only after it has been tested, committed, pushed to GitHub, and read back from the public repository.
+
 ## Install
 
 ```bash

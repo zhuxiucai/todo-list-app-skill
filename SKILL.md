@@ -5,7 +5,9 @@ license: MIT
 compatibility: macOS with Todo清单 desktop app 3.14.x, Python 3, and Accessibility permission for background refresh. Uses an unofficial internal sync interface that may change after app upgrades.
 metadata:
   author: zhuxiucai
-  version: "1.0.0"
+  version: "1.0.1"
+  repository: "https://github.com/zhuxiucai/todo-list-app-skill"
+  canonical: "https://raw.githubusercontent.com/zhuxiucai/todo-list-app-skill/main/SKILL.md"
 ---
 
 # Todo清单 for macOS
