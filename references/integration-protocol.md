@@ -2,36 +2,34 @@
 
 ## Scope
 
-Verified on Todo清单 macOS 3.14.x (`com.eve.todolist`). The Electron app uses a local SQLite cache plus a remote versioned synchronization service. Create, update/reschedule, complete, uncomplete, category changes, and soft delete were tested through the app's internal HTTPS synchronization protocol.
+Verified on Todo清单 macOS 3.14.0 (`com.eve.todolist`). The Electron app uses a local SQLite cache plus a remote versioned synchronization service. Create, update/reschedule, complete, uncomplete, and delete were tested through the app's internal HTTPS protocol and confirmed in the Mac database; core create/update/delete semantics were also confirmed on the user's phone.
 
-This interface is unofficial. Reinspect and revalidate the installed app after upgrades.
+This interface is unofficial. Reinspect the installed app after upgrades.
 
-## Local resources
+## Locations
 
 - App: `/Applications/Todo清单.app`
 - Electron bundle: `/Applications/Todo清单.app/Contents/Resources/app.asar`
-- Read-only cache: `~/Library/Application Support/todo-list/todos.db`
+- Read-only local cache: `~/Library/Application Support/todo-list/todos.db`
 - Existing authenticated state: `~/Library/Application Support/todo-list/critical-state-backup.json`
 
-Do not modify the Electron bundle or patch the installed app.
+The bundle exposed `todo-db:call`, Vuex Todo actions, and:
 
-## Authentication boundary
+- `/todoList/getCurrentVersion`
+- `/todoList/syncGetData`
+- `/todoList/syncPushData`
 
-The CLI reads only `userId` and `token` from the existing app state, keeps them in memory for the current process, and never emits or persists them. It must not read or expose unrelated account fields.
+Do not modify `app.asar` or patch the installed app.
 
-Requests use the installed app's version code and identifiers:
+## Authentication
 
-```text
-tdChannelCode=Mac
-packageName=com.eve.todolist
-appName=Todo清单
-```
+Read `userId` and `token` transiently from the app's existing state. Never display, log, or persist the token elsewhere. Requests carry the installed client's `versionCode`, `tdChannelCode=Mac`, `packageName=com.eve.todolist`, and `appName=Todo清单`.
 
 ## Request protocol
 
-Mutations POST URL-encoded form data to the app's synchronization endpoint. `tasksJson` contains a JSON array.
+Mutations POST to `/todoList/syncPushData` as `application/x-www-form-urlencoded`; `tasksJson` contains a JSON array.
 
-Observed task fields:
+Observed fields:
 
 ```text
 taskId, userId, taskContent, taskDescribe,
@@ -42,46 +40,44 @@ standbyStr1, standbyStr2, standbyStr3, standbyStr4,
 standbyInt1, status, version
 ```
 
-Observed semantics:
+Semantics:
 
 - Create: new `taskId`, `status="add"`, `version=0`, `complete=false`, `delete=false`.
-- Update/reschedule/complete/category: preserve the task ID, change explicit fields, set a new `updateTime`, and use `status="update"`.
-- Delete: set `delete=true`, `status="delete"`, and a new `updateTime`; the app also uses transient `deleting=true`.
-- Successful writes receive monotonically increasing server versions and appear in later delta reads.
-- Never change an existing task ID.
+- Update/reschedule/complete/category: preserve the task, change explicit fields, set new `updateTime`, `status="update"`.
+- Delete: `delete=true`, `status="delete"`, new `updateTime`; the app also uses transient `deleting=true`.
+- Success assigns a monotonically increasing server version and returns the task in later offset data.
+- Preserve immutable task IDs on every non-create mutation.
 
-Generated IDs follow the installed client's observed `tid_<userId><random>_<milliseconds>` pattern.
+Generated IDs use `tid_<userId><random6>_<milliseconds>`.
 
-## Synchronization invariant
+## Synchronization
 
-Before every write:
+Before every write, snapshot SQLite and choose one mode:
 
-1. Background-press refresh without changing the foreground app.
-2. Read local `meta.todosVersion` and the remote current version.
-3. Require equality and zero local rows where `status <> 'sync'`.
-4. Back up SQLite through Python's SQLite backup API.
+- **Open-window mode:** background-press refresh without changing the foreground app; require local and remote versions to match and zero rows with `status <> 'sync'`.
+- **Closed-window mode:** do not launch the app. Single-task mutations automatically proceed only when local unsynced rows are zero and the local version is not ahead of cloud. Existing tasks must resolve uniquely from the local cache, then merge any cloud delta since the local version before mutation. Bulk writes require explicit `--cloud-only`.
 
-Write in chunks of at most 20. After each chunk, fetch the remote delta from the previous version and verify every target ID and expected field.
+Write in chunks of at most 20. After each chunk, fetch delta from the previous version and verify every target ID and expected field.
 
 After writing:
 
-1. Background-refresh again.
-2. Wait for local and remote versions to converge.
-3. Verify each target in SQLite with `status='sync'`.
-4. Require zero unsynchronized rows globally.
+- In open-window mode, background-refresh again, wait for local/remote convergence, verify each target in SQLite with `status='sync'`, and require zero unsynchronized rows globally.
+- In closed-window mode, fetch the cloud delta from the pre-write remote version and verify every target ID and expected field. Return success with `verificationMode="cloud-only"` and `localSyncDeferred=true`; the next open-window operation performs normal convergence.
 
 If remote verification succeeded but one local row lags, retry only local convergence or the missing target. Never replay the whole remote batch.
 
 ## Background refresh
 
-Do not activate the app merely to refresh. Through Accessibility/JXA, locate the existing Todo清单 window, identify the refresh control, press it in the background, and compare the foreground process before and after.
+Do not use `activate` plus `Command+S`. Through JXA/System Events, locate the existing Todo window, walk its AX tree, identify the two blank header buttons relative to the window, press the leftmost refresh control, and compare the frontmost process before and after.
 
-If the window is closed, never reopen it automatically. Read-only operations remain available; normal writes stop unless the user explicitly accepts cloud-only verification and deferred local convergence.
+If the window is closed, never reopen it automatically. Single-task writes use the closed-window cloud path above. UI failures other than `window_unavailable` still stop by default because they may indicate an app or Accessibility change; `--cloud-only` remains an explicit override. Bulk writes never enter cloud-only mode automatically.
 
 ## Local database policy
 
-SQLite is used only for search, statistics, snapshots, preflight checks, and post-write verification. It remains read-only for all agent operations.
+SQLite supports search, statistics, snapshots, and post-write verification only. It remains read-only for agent operations.
+
+Todo清单 uses WAL. When the process is fully stopped and the WAL sidecar is absent, a normal `mode=ro` connection may fail because SQLite cannot create shared-memory state. The CLI then falls back to `mode=ro&immutable=1`; it never uses immutable mode while a WAL file exists, because that could ignore uncheckpointed changes.
 
 ## Categories
 
-Category IDs are account-specific. Load active categories dynamically from `backup.categoryState.list` in the app's current local state. Never publish or reuse one user's category IDs as defaults for another user.
+Category IDs are account-specific. Load active categories dynamically from `backup.categoryState.list` in the app's current local state. Never publish or reuse one user's category IDs as defaults for another user. Retired IDs can remain on historical tasks.

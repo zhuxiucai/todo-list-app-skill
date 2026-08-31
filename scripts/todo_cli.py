@@ -71,7 +71,17 @@ def post(common,path,query=None,form=None):
     req=urllib.request.Request(url,data=urllib.parse.urlencode(form or {}).encode(),method="POST",headers={"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"})
     with urllib.request.urlopen(req,timeout=30) as res: return json.loads(res.read().decode())
 def remote_version(common): return int((post(common,"/todoList/getCurrentVersion").get("data") or {})["maxVersion"])
-def db_connect(): return sqlite3.connect(f"file:{DB}?mode=ro",uri=True)
+def db_connect():
+    connection=sqlite3.connect(f"file:{DB}?mode=ro",uri=True)
+    try:
+        connection.execute("PRAGMA schema_version").fetchone()
+        return connection
+    except sqlite3.OperationalError:
+        connection.close()
+        if Path(str(DB)+"-wal").exists(): raise
+        connection=sqlite3.connect(f"file:{DB}?mode=ro&immutable=1",uri=True)
+        connection.execute("PRAGMA schema_version").fetchone()
+        return connection
 def local_state():
     c=db_connect(); v=int(c.execute("SELECT value FROM meta WHERE key='todosVersion'").fetchone()[0]); u=int(c.execute("SELECT COUNT(*) FROM todos WHERE status<>'sync'").fetchone()[0]); c.close(); return v,u
 
@@ -91,15 +101,19 @@ def wait_convergence(common,timeout=25):
         time.sleep(.2)
     return False,last
 
-def preflight(common,cloud_only=False):
+def preflight(common,cloud_only=False,auto_cloud=False):
     sync=app_sync()
     if sync.get("ok"):
         ok,state=wait_convergence(common)
         if not ok: raise RuntimeError(f"pre-sync did not converge: {state}")
+        state["verificationMode"]="cloud+local"
     else:
         l,u=local_state(); r=remote_version(common); state={"localVersion":l,"remoteVersion":r,"unsyncedRows":u}
-        if not cloud_only: raise RuntimeError(f"Todo window unavailable; refusing write without --cloud-only: {state}")
+        automatic=auto_cloud and sync.get("reason")=="window_unavailable"
+        if not cloud_only and not automatic: raise RuntimeError(f"Todo sync unavailable; refusing write without --cloud-only: {sync.get('reason')}: {state}")
         if u: raise RuntimeError(f"local unsynced rows={u}")
+        if l>r: raise RuntimeError(f"local version is ahead of cloud: {state}")
+        state["verificationMode"]="cloud-only"
     if sync.get("frontBefore") and not sync.get("focusPreserved",True): raise RuntimeError("background refresh changed foreground app")
     return sync,state
 
@@ -188,8 +202,8 @@ def command_read(args):
     category_names={v:k for k,v in load_categories().items()};tasks=[{"taskId":r[0],"content":r[1],"description":r[2],"complete":bool(r[3]),"deleted":bool(r[4]),"todoTime":r[5],"reminderTime":r[6],"taskSort":r[7],"category":category_names.get(int(r[8] or 0),f"旧分类:{r[8]}"),"status":r[9],"version":r[10]} for r in rows];emit({"count":len(tasks),"tasks":tasks})
 def command_categories(args):
     categories=load_categories();emit({"count":len(categories),"categories":[{"name":name,"id":category_id} for name,category_id in categories.items()]})
-def mutation_context(args,label):
-    STATE_DIR.mkdir(parents=True,exist_ok=True);lock=LOCK_PATH.open("w");fcntl.flock(lock,fcntl.LOCK_EX);c=common_params();sync,state=preflight(c,args.cloud_only);return lock,c,sync,state,snapshot_db(label)
+def mutation_context(args,label,auto_cloud=False):
+    STATE_DIR.mkdir(parents=True,exist_ok=True);lock=LOCK_PATH.open("w");fcntl.flock(lock,fcntl.LOCK_EX);c=common_params();sync,state=preflight(c,getattr(args,"cloud_only",False),auto_cloud);return lock,c,sync,state,snapshot_db(label)
 def finalize(common,sync_before,snapshot,found,expected):
     rv=remote_version(common);post_sync=app_sync()
     if post_sync.get("ok"):ok,state,issues=verify_local(list(expected),expected,rv)
@@ -202,10 +216,10 @@ def command_add(args):
     if args.category not in categories:raise RuntimeError(f"unknown category: {args.category}; run categories first")
     todo=0 if args.no_date else parse_date(args.date);rem=parse_datetime(args.remind_at)
     if rem and not todo:todo=int(dt.datetime.fromtimestamp(rem/1000).astimezone().replace(hour=0,minute=0,second=0,microsecond=0).timestamp()*1000)
-    lock,c,sync,state,snap=mutation_context(args,"add");now=int(time.time()*1000);uid=c["userId"];tid=f'tid_{uid}{"".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(6))}_{now}';cat=categories[args.category]
+    lock,c,sync,state,snap=mutation_context(args,"add",auto_cloud=True);now=int(time.time()*1000);uid=c["userId"];tid=f'tid_{uid}{"".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(6))}_{now}';cat=categories[args.category]
     payload={"taskId":tid,"userId":uid,"taskContent":args.content,"taskDescribe":args.description,"complete":False,"delete":False,"createTime":now,"updateTime":now,"syncTime":0,"todoTime":todo,"dayStart":todo,"reminderTime":rem,"taskSort":next_sort(todo),"snowAdd":0,"snowAssess":2,"standbyStr1":None,"standbyStr2":None,"standbyStr3":None,"standbyStr4":"","standbyInt1":cat,"status":"add","version":0}
     found=push_verify(c,[payload],state["remoteVersion"],{tid:{"taskContent":args.content,"complete":False,"delete":False,"todoTime":todo,"reminderTime":rem,"standbyInt1":cat}})
-    expected={tid:{"task_content":args.content,"complete":False,"deleted":False,"todo_time":todo,"reminder_time":rem,"standby_int1":cat}};result=finalize(c,sync,snap,found,expected);result.update({"operation":"add","taskId":tid,"content":args.content,"category":args.category,"todoTime":todo,"reminderTime":rem});emit(result,0 if result["localVerified"] or args.cloud_only else 4)
+    expected={tid:{"task_content":args.content,"complete":False,"deleted":False,"todo_time":todo,"reminder_time":rem,"standby_int1":cat}};result=finalize(c,sync,snap,found,expected);result.update({"operation":"add","taskId":tid,"content":args.content,"category":args.category,"todoTime":todo,"reminderTime":rem,"verificationMode":state["verificationMode"]});emit(result,0 if result["localVerified"] or state["verificationMode"]=="cloud-only" else 4)
 def build_changes(args):
     x={}
     if getattr(args,"content",None) is not None:x["taskContent"]=args.content
@@ -222,7 +236,7 @@ def build_changes(args):
     if getattr(args,"delete_value",None) is not None:x["delete"]=bool(args.delete_value)
     return x
 def command_mutate(args):
-    lock,c,sync,state,snap=mutation_context(args,args.command);payloads=merge_cloud([row_to_payload(r) for r in resolve_rows(args,args.command=="delete")],c,state["localVersion"],state["remoteVersion"]);changes=build_changes(args)
+    lock,c,sync,state,snap=mutation_context(args,args.command,auto_cloud=True);payloads=merge_cloud([row_to_payload(r) for r in resolve_rows(args,args.command=="delete")],c,state["localVersion"],state["remoteVersion"]);changes=build_changes(args)
     if args.command=="delete":changes["delete"]=True
     if not changes:raise RuntimeError("no mutation fields provided")
     active=[];api={};local={};now=int(time.time()*1000)
@@ -233,7 +247,7 @@ def command_mutate(args):
         if p.get("delete"):p["deleting"]=True
         active.append(p);api[tid]={k:v for k,v in desired.items() if k!="dayStart"};local[tid]={lk:desired[ak] for lk,ak in LOCAL_EXPECTED_TO_API.items() if ak in desired}
     if not active:emit({"verified":True,"operation":args.command,"alreadyApplied":len(payloads),"snapshot":snap})
-    found=push_verify(c,active,state["remoteVersion"],api);result=finalize(c,sync,snap,found,local);result.update({"operation":args.command,"taskIds":list(local),"changedRows":len(active)});emit(result,0 if result["localVerified"] or args.cloud_only else 4)
+    found=push_verify(c,active,state["remoteVersion"],api);result=finalize(c,sync,snap,found,local);result.update({"operation":args.command,"taskIds":list(local),"changedRows":len(active),"verificationMode":state["verificationMode"]});emit(result,0 if result["localVerified"] or state["verificationMode"]=="cloud-only" else 4)
 def add_selector(p):
     g=p.add_mutually_exclusive_group(required=True);g.add_argument("--task-id");g.add_argument("--exact");p.add_argument("--all-matches",action="store_true");p.add_argument("--cloud-only",action="store_true")
 def build_parser():

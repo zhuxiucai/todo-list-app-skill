@@ -2,7 +2,7 @@
 
 A cross-agent `SKILL.md` package for safely operating the **Todo清单** macOS app.
 
-支持同步、读取、搜索、新建、编辑、改期、完成、恢复、软删除和批量分类，并在每次写入后同时验证云端与本地状态。
+支持同步、读取、搜索、新建、编辑、改期、完成、恢复、软删除和批量分类；应用打开时验证云端与本地，应用关闭时对单任务写入执行精确云端读回。
 
 > Independent community project. Not affiliated with or endorsed by Todo清单 or Eve Studio. The app's internal sync interface is unofficial and may change after upgrades.
 
@@ -38,7 +38,7 @@ Or clone the repository and link it into any Agent Skills-compatible client.
 - The SQLite cache is opened with `mode=ro` and is never mutated directly.
 - Authentication is read transiently from Todo清单's existing local state.
 - Credentials are never printed, copied, uploaded, or stored elsewhere.
-- Writes go through Todo清单's own synchronization service and require exact cloud/local readback.
+- Writes go through Todo清单's own synchronization service and require exact cloud readback; local readback is additionally required whenever the app window is available.
 - No analytics or telemetry are included in this Skill.
 
 ## Quick check
